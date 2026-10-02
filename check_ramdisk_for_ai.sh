@@ -10,8 +10,9 @@ R="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/ramdisk"
 # Same directories setup_ramdisk_for_ai.sh creates under $R.
 EXPECTED_SUBDIRS=(
   claude-projects claude-shell-snapshots claude-sessions claude-ide
-  claude-session-env claude-file-history claude-backups claude-state
+  claude-session-env claude-file-history claude-backups claude-state claude-mcp-logs
   codex-sessions codex-cache codex-tmp codex-generated-images codex-state codex-logs codex-thread-history
+  codex-shell-snapshots
   vscode-logs
 )
 
@@ -20,7 +21,9 @@ AGENT_LINK_DIRS=(
   "$HOME/.claude"
   "$HOME/.codex"
 )
+# Single links checked by name (their parent dir holds unrelated entries we must not scan).
 AGENT_LINK_FILES=(
+  "$HOME/.cache/claude-cli-nodejs"
   "$HOME/.vscode-server/data/logs"
 )
 
