@@ -42,7 +42,7 @@ UNIT_SRC="$(dirname -- "$(readlink -f -- "$0")")/ramdisk-dirs.service"
 UNIT_DST="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/ramdisk-dirs.service"
 
 # ramdisk directory  ->  the path that should point at it.
-# This table is the source of the layout; the only other copy of these 22 names is
+# This table is the source of the layout; the only other copy of these 16 names is
 # check_ramdisk_for_ai.sh's EXPECTED_SUBDIRS, so keep the two in step.
 # Entries marked "(absent today)" have no counterpart on disk yet -- the symlink is created
 # anyway so that if a future version starts writing there, it lands on RAM rather than the SSD.
@@ -62,12 +62,6 @@ MAP=(
   "codex-state:$HOME/.codex/state"                            # (absent today)
   "codex-logs:$HOME/.codex/logs"                              # (absent today; see NOTE below)
   "codex-thread-history:$HOME/.codex/thread-history"           # (absent today)
-  "kimi-logs:$HOME/.kimi-code/logs"
-  "kimi-sessions:$HOME/.kimi-code/sessions"
-  "kimi-telemetry:$HOME/.kimi-code/telemetry"
-  "kimi-user-history:$HOME/.kimi-code/user-history"
-  "kimi-updates:$HOME/.kimi-code/updates"
-  "kimi-state:$HOME/.kimi-code/state"                         # (absent today)
   "vscode-logs:$HOME/.vscode-server/data/logs"
 )
 # NOTE: codex writes its big log as a versioned FILE (~/.codex/logs_2.sqlite, 56 MB), not into a
@@ -161,6 +155,6 @@ say "already linked: $n_ok   new links: $n_new   moved aside: $n_moved   skipped
 if (( n_moved > 0 && ! DRY )); then
   say ""
   say "Renamed-aside copies are still on disk. Review, then purge with:"
-  say "  ls -d \$HOME/.claude/*.disk-* \$HOME/.codex/*.disk-* \$HOME/.kimi-code/*.disk-* \\"
+  say "  ls -d \$HOME/.claude/*.disk-* \$HOME/.codex/*.disk-* \\"
   say "        \$HOME/.vscode-server/data/*.disk-* 2>/dev/null"
 fi

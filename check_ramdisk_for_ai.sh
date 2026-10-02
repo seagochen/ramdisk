@@ -12,7 +12,6 @@ EXPECTED_SUBDIRS=(
   claude-projects claude-shell-snapshots claude-sessions claude-ide
   claude-session-env claude-file-history claude-backups claude-state
   codex-sessions codex-cache codex-tmp codex-generated-images codex-state codex-logs codex-thread-history
-  kimi-logs kimi-sessions kimi-telemetry kimi-user-history kimi-updates kimi-state
   vscode-logs
 )
 
@@ -20,7 +19,6 @@ EXPECTED_SUBDIRS=(
 AGENT_LINK_DIRS=(
   "$HOME/.claude"
   "$HOME/.codex"
-  "$HOME/.kimi-code"
 )
 AGENT_LINK_FILES=(
   "$HOME/.vscode-server/data/logs"

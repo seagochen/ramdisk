@@ -1,7 +1,7 @@
 # ramdisk — AI agent 路径转 tmpfs
 
-把 Claude / Codex / Kimi / VSCode 的 scratch、session、日志目录指向 per-user tmpfs
-（`/run/user/$UID/ramdisk`），减少 SSD 写入。共 22 个路径。
+把 Claude / Codex / VSCode 的 scratch、session、日志目录指向 per-user tmpfs
+（`/run/user/$UID/ramdisk`），减少 SSD 写入。共 16 个路径。
 
 | 文件 | 作用 |
 |------|------|
