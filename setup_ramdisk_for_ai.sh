@@ -42,7 +42,7 @@ UNIT_SRC="$(dirname -- "$(readlink -f -- "$0")")/ramdisk-dirs.service"
 UNIT_DST="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/ramdisk-dirs.service"
 
 # ramdisk directory  ->  the path that should point at it.
-# This table is the source of the layout; the only other copy of these 18 names is
+# This table is the source of the layout; the only other copy of these 35 names is
 # check_ramdisk_for_ai.sh's EXPECTED_SUBDIRS, so keep the two in step.
 # Entries marked "(absent today)" have no counterpart on disk yet -- the symlink is created
 # anyway so that if a future version starts writing there, it lands on RAM rather than the SSD.
@@ -64,9 +64,28 @@ MAP=(
   "codex-thread-history:$HOME/.codex/thread-history"           # (absent today)
   "codex-shell-snapshots:$HOME/.codex/shell_snapshots"
   "codex-generated-images:$HOME/.codex/generated_images"      # same dir as generated-images
+  "agy-cli-conversations:$HOME/.gemini/antigravity-cli/conversations"
+  "agy-cli-brain:$HOME/.gemini/antigravity-cli/brain"
+  "agy-cli-log:$HOME/.gemini/antigravity-cli/log"
+  "agy-cli-crashes:$HOME/.gemini/antigravity-cli/crashes"
+  "agy-cli-presence:$HOME/.gemini/antigravity-cli/presence"
+  "agy-cli-annotations:$HOME/.gemini/antigravity-cli/annotations"
+  "agy-cli-implicit:$HOME/.gemini/antigravity-cli/implicit"
+  "agy-cli-updater:$HOME/.gemini/antigravity-cli/updater"
+  "agy-conversations:$HOME/.gemini/antigravity/conversations"
+  "agy-brain:$HOME/.gemini/antigravity/brain"
+  "agy-log:$HOME/.gemini/antigravity/log"
+  "agy-crashes:$HOME/.gemini/antigravity/crashes"
+  "agy-presence:$HOME/.gemini/antigravity/presence"
+  "agy-annotations:$HOME/.gemini/antigravity/annotations"
+  "agy-daemon:$HOME/.gemini/antigravity/daemon"
+  "agy-cache:$HOME/.cache/antigravity"
+  "gemini-logs:$HOME/.gemini/logs"
   "claude-mcp-logs:$HOME/.cache/claude-cli-nodejs"
   "vscode-logs:$HOME/.vscode-server/data/logs"
 )
+# NOTE: agy's cache/ dirs (~/.gemini/antigravity-cli/cache holds onboarding.json and
+# default_project_id.txt) and auth/settings files stay on disk on purpose.
 # NOTE: codex also keeps versioned single FILES at the top of ~/.codex (history.jsonl,
 # logs_2.sqlite*, state_5.sqlite*, thread_history_1.sqlite). Those were symlinked by hand into
 # codex-state / codex-logs / codex-thread-history; this script does not create file links (a
@@ -160,5 +179,6 @@ if (( n_moved > 0 && ! DRY )); then
   say ""
   say "Renamed-aside copies are still on disk. Review, then purge with:"
   say "  ls -d \$HOME/.claude/*.disk-* \$HOME/.codex/*.disk-* \$HOME/.cache/*.disk-* \\"
+  say "        \$HOME/.gemini/*.disk-* \$HOME/.gemini/antigravity*/*.disk-* \\"
   say "        \$HOME/.vscode-server/data/*.disk-* 2>/dev/null"
 fi

@@ -13,6 +13,10 @@ EXPECTED_SUBDIRS=(
   claude-session-env claude-file-history claude-backups claude-state claude-mcp-logs
   codex-sessions codex-cache codex-tmp codex-generated-images codex-state codex-logs codex-thread-history
   codex-shell-snapshots
+  agy-cli-conversations agy-cli-brain agy-cli-log agy-cli-crashes
+  agy-cli-presence agy-cli-annotations agy-cli-implicit agy-cli-updater
+  agy-conversations agy-brain agy-log agy-crashes
+  agy-presence agy-annotations agy-daemon agy-cache gemini-logs
   vscode-logs
 )
 
@@ -20,10 +24,14 @@ EXPECTED_SUBDIRS=(
 AGENT_LINK_DIRS=(
   "$HOME/.claude"
   "$HOME/.codex"
+  "$HOME/.gemini/antigravity-cli"
+  "$HOME/.gemini/antigravity"
 )
 # Single links checked by name (their parent dir holds unrelated entries we must not scan).
 AGENT_LINK_FILES=(
   "$HOME/.cache/claude-cli-nodejs"
+  "$HOME/.cache/antigravity"
+  "$HOME/.gemini/logs"
   "$HOME/.vscode-server/data/logs"
 )
 
@@ -60,10 +68,22 @@ echo "== 3. agent symlinks resolve into ramdisk =="
 found_any=0
 check_link() {
   local link="$1"
-  local raw_target parent label
+  local raw_target resolved parent label
   raw_target=$(readlink -- "$link") || return
   label="${link/#$HOME/~}"
   found_any=1
+
+  # Relative symlinks (e.g. ~/.gemini/antigravity-cli/cli.log -> log/cli-*.log) are valid
+  # when they resolve inside $R through a redirected sibling directory.
+  if [[ "$raw_target" != /* ]]; then
+    resolved=$(readlink -m -- "$link")
+    case "$resolved" in
+      "$R"/*)
+        echo "OK   $label -> $raw_target (resolves to $resolved)"
+        return
+        ;;
+    esac
+  fi
 
   case "$raw_target" in
     "$R"/*) ;;
