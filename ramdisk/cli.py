@@ -3,8 +3,8 @@ from __future__ import annotations
 
 import sys
 
-from . import __version__, claude, codex, system, unit
-from .core import Ctx, Fail, say
+from . import __version__, codex, system, unit
+from .core import AGENTS, Ctx, Fail, say
 
 USAGE = """\
 usage: ramdisk <command> [--dry-run] [--force]
@@ -21,7 +21,9 @@ the ramdisk itself
 agents
   claude [check|on|off]     Claude Code + VSCode server scratch data (default: check)
   codex  [check|on|off]     Codex scratch data, sqlite and logs (default: check)
-  codex run [codex args...] launch Codex with TMPDIR/TMP/TEMP on the ramdisk
+  agy    [check|on|off]     Antigravity and Gemini scratch data (default: check)
+  codex run [--dry-run] [codex args...]
+                            launch Codex with TMPDIR/TMP/TEMP on the ramdisk
 
 options
   --dry-run                 print what would change, change nothing
@@ -39,9 +41,15 @@ def _usage_error(message: str) -> Fail:
 
 
 def dispatch(argv: list[str]) -> None:
-    if argv[:2] == ["codex", "run"]:  # everything after `run` belongs to codex
-        ctx = Ctx.from_environ()
-        return codex.run(ctx, codex.default_home(), argv[2:])
+    prefix_dry = argv[:1] == ["--dry-run"]
+    run_words = argv[1:] if prefix_dry else argv
+    if run_words[:2] == ["codex", "run"]:
+        args = run_words[2:]
+        run_dry = args[:1] == ["--dry-run"]
+        if run_dry:
+            args = args[1:]
+        ctx = Ctx.from_environ(dry=prefix_dry or run_dry)
+        return codex.run(ctx, system.codex_home(ctx, from_environment=True), args)
 
     dry = force = False
     words = []
@@ -66,14 +74,15 @@ def dispatch(argv: list[str]) -> None:
         say("== dry run: nothing will be changed ==")
     cmd, rest = (words[0], words[1:]) if words else ("status", [])
 
-    if cmd in ("claude", "codex"):
+    if cmd in AGENTS:
         sub = rest[0] if rest else "check"
         if sub not in AGENT_COMMANDS or len(rest) > 1:
             raise _usage_error(f"unknown {cmd} command: {' '.join(rest)}")
-        if cmd == "claude":
-            getattr(claude, sub)(ctx)
-        else:
-            getattr(codex, sub)(ctx, codex.default_home())
+        if sub == "off":
+            system.migrate_standalone(ctx)
+        system.run_agent(ctx, cmd, sub, from_environment=True)
+        if sub == "on":
+            system.migrate_standalone(ctx)
     elif cmd == "size":
         if len(rest) > 1:
             raise _usage_error("size takes one argument")

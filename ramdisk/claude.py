@@ -15,7 +15,7 @@ from pathlib import Path
 
 from . import unit
 from .core import (Ctx, Fail, check_one, link_one, report_leftovers, require_not_running,
-                   require_run_dir, say, unlink_one)
+                   require_tmpfs, say, unlink_one)
 
 AGENT = "claude"
 
@@ -43,6 +43,7 @@ MAP = (
     ("claude-paste-cache", ".claude/paste-cache"),        # (absent today)
     ("claude-statsig", ".claude/statsig"),                # (absent today)
     ("claude-telemetry", ".claude/telemetry"),            # (absent today)
+    ("claude-mcp-logs", ".cache/claude-cli-nodejs"),
     ("vscode-logs", ".vscode-server/data/logs"),
 )
 LEFTOVER_DIRS = (".claude", ".vscode-server/data")
@@ -58,7 +59,7 @@ def _guard(ctx: Ctx) -> None:
 
 def on(ctx: Ctx) -> None:
     say(f"ramdisk root: {ctx.root}")
-    require_run_dir(ctx)
+    require_tmpfs(ctx, *(ctx.root / name for name, _ in MAP))
     _guard(ctx)
     unit.install(ctx)
     for name, target in _entries(ctx):
@@ -85,6 +86,7 @@ def off(ctx: Ctx) -> None:
 
 def check(ctx: Ctx) -> None:
     say(f"ramdisk root: {ctx.root}")
+    require_tmpfs(ctx, *(ctx.root / name for name, _ in MAP))
     if not ctx.enabled(AGENT):
         say("INFO claude is not switched on (ramdisk claude on)")
     for name, target in _entries(ctx):

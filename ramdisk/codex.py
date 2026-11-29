@@ -26,7 +26,7 @@ from pathlib import Path
 
 from . import unit
 from .core import (Ctx, Fail, check_one, link_one, report_leftovers, require_not_running,
-                   require_run_dir, require_tmpfs, say, unlink_one)
+                   require_tmpfs, say, unlink_one)
 
 AGENT = "codex"
 
@@ -42,6 +42,11 @@ MAP = (
     ("codex-tmp", "tmp"),
     ("codex-dot-tmp", ".tmp"),
     ("codex-cache", "cache"),
+    ("codex-state", "state"),
+    ("codex-logs", "logs"),
+    ("codex-thread-history", "thread-history"),
+    ("codex-generated-images", "generated-images"),
+    ("codex-generated-images", "generated_images"),
     ("codex-thread-writer-locks", "thread-writer-locks"),
     ("codex-tui-thread-reference-capabilities", "tui-thread-reference-capabilities"),
 )
@@ -57,11 +62,6 @@ LEGACY_ENDS = ("# <<< ramdisk-ai <<<",)
 KEYS = {"sqlite_home", "log_dir"}
 
 
-def default_home(environ=None) -> Path:
-    env = os.environ if environ is None else environ
-    return Path(env.get("CODEX_HOME") or Path(env.get("HOME") or Path.home()) / ".codex")
-
-
 class Codex:
     """Paths for one CODEX_HOME."""
 
@@ -74,6 +74,10 @@ class Codex:
 
     def entries(self) -> list[tuple[str, Path]]:
         return [(name, self.home / rel) for name, rel in MAP]
+
+    def require_tmpfs(self, *extra: Path) -> None:
+        targets = (self.ctx.root / name for name in dict.fromkeys(name for name, _ in MAP))
+        require_tmpfs(self.ctx, self.sqlite_rd, self.log_rd, *extra, *targets)
 
 
 # --- config.toml managed block ----------------------------------------------------------------
@@ -214,15 +218,19 @@ def _guard(ctx: Ctx) -> None:
 def on(ctx: Ctx, home: Path) -> None:
     cx = Codex(ctx, home)
     say(f"ramdisk root: {ctx.root}")
-    require_run_dir(ctx)
+    cx.require_tmpfs()
     if not home.is_dir():
         say(f"SKIP {ctx.label(home)} does not exist -- Codex is not installed")
         return
     _guard(ctx)
-    require_tmpfs(ctx)
     config(cx, "validate-on")
+    entries = cx.entries()
+    for name, target in entries:
+        if target.is_symlink() and target.readlink() != ctx.root / name:
+            raise Fail(f"FAIL {ctx.label(target)} points to {target.readlink()}; "
+                       f"expected {ctx.root / name}")
     unit.install(ctx)
-    for name, target in cx.entries():
+    for name, target in entries:
         link_one(ctx, name, target)
     config(cx, "on")
     ctx.mkdir(cx.sqlite_rd, private=True)
@@ -244,8 +252,13 @@ def off(ctx: Ctx, home: Path) -> None:
     _guard(ctx)
     config(cx, "validate")
     _config_off(cx)
-    for name, target in cx.entries():
-        unlink_one(ctx, name, target)
+    entries = cx.entries()
+    for index, (name, target) in enumerate(entries):
+        keep_target = any(
+            other == name and path.is_symlink() and path.readlink() == ctx.root / name
+            for other, path in entries[index + 1:]
+        )
+        unlink_one(ctx, name, target, keep_target=keep_target)
     ctx.rmtree(cx.process_tmp)
     ctx.mark_disabled(AGENT)
     n = ctx.n
@@ -258,7 +271,7 @@ def check(ctx: Ctx, home: Path) -> None:
     cx = Codex(ctx, home)
     say(f"ramdisk root: {ctx.root}")
     try:
-        require_tmpfs(ctx)
+        cx.require_tmpfs()
     except Fail as failure:
         say(str(failure))
         ctx.n.fail += 1
@@ -279,7 +292,7 @@ def run(ctx: Ctx, home: Path, args: list[str]) -> None:
     """Launch Codex with TMPDIR/TMP/TEMP on the ramdisk as well: config.toml cannot redirect
     Rust/libc temporary files or the tools Codex runs that honor TMPDIR."""
     cx = Codex(ctx, home)
-    require_tmpfs(ctx)
+    cx.require_tmpfs(cx.process_tmp)
     _config_check(cx)
     for name, target in cx.entries():
         check_one(ctx, name, target)
@@ -287,7 +300,11 @@ def run(ctx: Ctx, home: Path, args: list[str]) -> None:
         raise Fail(f"FAIL setup incomplete ({ctx.n.fail} problem(s)) -- ramdisk codex check")
     ctx.mkdir(cx.process_tmp, private=True)
     tmp = str(cx.process_tmp)
-    env = dict(os.environ, TMPDIR=tmp, TMP=tmp, TEMP=tmp)
+    if ctx.dry:
+        ctx._dry("env", f"CODEX_HOME={home}", f"TMPDIR={tmp}", f"TMP={tmp}", f"TEMP={tmp}",
+                 "codex", *args)
+        return
+    env = dict(os.environ, CODEX_HOME=str(home), TMPDIR=tmp, TMP=tmp, TEMP=tmp)
     try:
         os.execvpe("codex", ["codex", *args], env)
     except FileNotFoundError:

@@ -1,7 +1,0 @@
-[Unit]
-Description=Delete Codex sessions not updated for more than 7 days
-Documentation=file:///home/orlando/projects/scripts/ramdisk/expire_codex_sessions.sh
-
-[Service]
-Type=oneshot
-ExecStart=%h/projects/scripts/ramdisk/expire_codex_sessions.sh --days 7

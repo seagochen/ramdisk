@@ -4,6 +4,7 @@ and the tmpfs/process checks are patched, so the real user setup is never touche
 Run: python3 -m unittest discover -s tests -v
 """
 import contextlib
+import errno
 import io
 import os
 import sys
@@ -75,6 +76,8 @@ class Sandbox(unittest.TestCase):
         os.environ.pop("CODEX_HOME", None)
         self.root = self.run_dir / "ramdisk"
         self.state = t / "state" / "ramdisk"
+        self.service = self.home / ".cache/ramdisk/services" / unit.NAME
+        self.unit_link = t / "config/systemd/user" / unit.NAME
 
     def tearDown(self):
         self._tmp.cleanup()
@@ -91,6 +94,20 @@ class Sandbox(unittest.TestCase):
 
 
 class ClaudeTest(Sandbox):
+    def test_off_can_retry_after_copy_failure(self):
+        self.assertEqual(self.cmd("claude", "on")[0], 0)
+        projects = self.home / ".claude/projects"
+        (projects / "session.jsonl").write_text("session")
+        failure = OSError(errno.ENOSPC, "disk full")
+        with mock.patch.object(core.Ctx, "copy_tree", side_effect=failure):
+            code, out = self.cmd("claude", "off")
+        self.assertEqual(code, 1, out)
+        self.assertTrue(projects.is_symlink())
+        self.assertTrue((self.state / "claude.enabled").exists())
+        self.assertEqual(self.cmd("claude", "off")[0], 0)
+        self.assertFalse(projects.is_symlink())
+        self.assertEqual((projects / "session.jsonl").read_text(), "session")
+
     def test_on_check_off_roundtrip(self):
         projects = self.home / ".claude/projects"
         projects.mkdir(parents=True)
@@ -104,7 +121,7 @@ class ClaudeTest(Sandbox):
         self.assertEqual(len(aside), 1)
         self.assertEqual((aside[0] / "old.jsonl").read_text(), "old")
         self.assertTrue((self.state / "claude.enabled").exists())
-        self.assertIn("reenable ramdisk-dirs.service", self.log.read_text())
+        self.assertIn(f"reenable {self.service}", self.log.read_text())
         self.assertIn("INFO 1 renamed-aside", out)
 
         code, out = self.cmd("claude", "check")
@@ -202,12 +219,18 @@ class UnitTest(Sandbox):
         self.assertIn('ExecStart="/opt/my env/bin/python3" -m ramdisk login', text)
         self.assertIn(f"WorkingDirectory={unit.PACKAGE_DIR.parent}", text)
         self.assertIn(f"ConditionPathExists={unit.PACKAGE_DIR / '__main__.py'}", text)
+        self.assertIn("Before=basic.target", text)
+        self.assertIn("WantedBy=basic.target", text)
 
     def test_install_is_idempotent_and_refreshes_stale_copy(self):
+        self.unit_link.parent.mkdir(parents=True)
+        self.unit_link.write_text("legacy unit")
         code, out = self.cmd("install-unit")
         self.assertEqual(code, 0, out)
+        self.assertEqual(self.unit_link.readlink(), self.service)
+        self.assertEqual(self.service.read_text(), unit.render())
         self.assertEqual(self.cmd("install-unit")[1].strip(), "OK   login unit up to date and enabled")
-        (self.t / "config/systemd/user/ramdisk-dirs.service").write_text("stale")
+        self.service.write_text("stale")
         code, out = self.cmd("install-unit")
         self.assertIn("NEW  login unit installed/refreshed", out)
 
@@ -220,6 +243,28 @@ class CodexTest(Sandbox):
         (self.codex / "config.toml").write_text('model = "x"\n')
         (self.codex / "state_5.sqlite").write_text("disk-db")
         (self.codex / "sessions").mkdir()
+
+    def test_on_rejects_foreign_link_before_writing(self):
+        foreign = self.codex / "generated_images"
+        foreign.symlink_to(self.t / "elsewhere")
+        before = self.tree()
+        code, out = self.cmd("codex", "on")
+        self.assertEqual(code, 1, out)
+        self.assertIn("generated_images", out)
+        self.assertEqual(self.tree(), before)
+        self.assertEqual((self.codex / "config.toml").read_text(), 'model = "x"\n')
+        self.assertFalse(self.log.exists())
+
+    def test_run_dry_run_does_not_launch_or_create_temp_dir(self):
+        self.assertEqual(self.cmd("codex", "on")[0], 0)
+        before = self.tree()
+        with mock.patch.object(os, "execvpe") as launch:
+            for args in (("codex", "run", "--dry-run"), ("--dry-run", "codex", "run")):
+                code, out = self.cmd(*args, "--help")
+                self.assertEqual(code, 0, out)
+                self.assertIn("codex --help", out)
+            launch.assert_not_called()
+        self.assertEqual(self.tree(), before)
 
     def test_on_check_off_roundtrip(self):
         code, out = self.cmd("codex", "on")
@@ -267,6 +312,45 @@ class CodexTest(Sandbox):
 
 
 class SystemTest(Sandbox):
+    def test_non_tmpfs_runtime_blocks_enable_and_login(self):
+        with mock.patch.object(core, "fstype", return_value="ext4"):
+            for args in (("on",), ("login",), ("claude", "on"), ("agy", "on")):
+                with self.subTest(args=args):
+                    code, out = self.cmd(*args)
+                    self.assertEqual(code, 1, out)
+                    self.assertIn("fstype=ext4", out)
+        self.assertFalse(self.root.exists())
+        self.assertFalse(self.service.exists())
+        self.assertFalse(self.state.exists())
+
+    def test_disk_backed_root_and_agent_targets_are_rejected(self):
+        disk = self.t / "disk"
+        disk.mkdir()
+
+        def mount_type(path):
+            resolved = path.resolve()
+            return "ext4" if resolved.is_relative_to(disk) else "tmpfs"
+
+        with mock.patch.object(core, "fstype", side_effect=mount_type):
+            self.root.symlink_to(disk, target_is_directory=True)
+            self.assertEqual(self.cmd("login")[0], 1)
+            self.assertEqual(self.cmd("status")[0], 1)
+            self.root.unlink()
+            self.root.mkdir()
+            (self.root / "claude-todos").symlink_to(disk, target_is_directory=True)
+            (self.home / ".codex").mkdir()
+            (self.root / "codex-log").symlink_to(disk, target_is_directory=True)
+            for agent in ("claude", "codex"):
+                with self.subTest(agent=agent):
+                    code, out = self.cmd(agent, "on")
+                    self.assertEqual(code, 1, out)
+                    self.assertIn("fstype=ext4", out)
+                    self.assertEqual(self.cmd(agent, "check")[0], 1)
+        self.assertFalse(self.service.exists())
+        self.assertFalse((self.home / ".claude").exists())
+        self.assertFalse((self.home / ".codex/config.toml").exists())
+        self.assertEqual(list(disk.iterdir()), [])
+
     def test_login_reapplies_enabled_agents_and_custom_codex_home(self):
         custom = self.t / "codex-home"
         custom.mkdir()
@@ -290,8 +374,52 @@ class SystemTest(Sandbox):
         code, out = self.cmd("off")
         self.assertEqual(code, 0, out)
         self.assertIn("GONE login unit removed", out)
+        self.assertFalse(self.service.exists())
+        self.assertFalse(self.unit_link.is_symlink())
         self.assertFalse(self.root.exists())
         self.assertFalse((self.home / ".claude/projects").is_symlink())
+
+    def test_agy_on_check_off_and_login(self):
+        self.assertEqual(self.cmd("agy", "on", "--dry-run")[0], 0)
+        self.assertFalse(self.service.exists())
+        code, out = self.cmd("agy", "on")
+        self.assertEqual(code, 0, out)
+        link = self.home / ".gemini/antigravity/brain"
+        target = self.root / "agy-brain"
+        self.assertEqual(link.readlink(), target)
+        target.rmdir()
+        self.assertEqual(self.cmd("agy", "check")[0], 1)
+        self.assertEqual(self.cmd("login")[0], 0)
+        self.assertEqual(self.cmd("agy", "check")[0], 0)
+        (target / "note").write_text("kept")
+        self.assertEqual(self.cmd("agy", "off")[0], 0)
+        self.assertEqual((link / "note").read_text(), "kept")
+        self.assertFalse((self.state / "agy.enabled").exists())
+
+    def test_legacy_setup_marker_migrates_without_reenabling_disabled_agent(self):
+        (self.home / ".codex").mkdir()
+        self.state.mkdir(parents=True)
+        legacy = self.state / "standalone.enabled"
+        legacy.touch()
+        self.assertEqual(self.cmd("agy", "off")[0], 0)
+        self.assertFalse(legacy.exists())
+        self.assertTrue((self.state / "claude.enabled").exists())
+        self.assertTrue((self.state / "codex.enabled").exists())
+        self.assertEqual(self.cmd("login")[0], 0)
+        self.assertFalse((self.root / "agy-brain").exists())
+
+    def test_codex_refuses_second_home_until_first_is_disabled(self):
+        first = self.home / "first"
+        second = self.home / "second"
+        first.mkdir()
+        second.mkdir()
+        with mock.patch.dict(os.environ, {"CODEX_HOME": str(first)}):
+            self.assertEqual(self.cmd("codex", "on")[0], 0)
+        with mock.patch.dict(os.environ, {"CODEX_HOME": str(second)}):
+            self.assertEqual(self.cmd("codex", "on")[0], 1)
+        self.assertFalse((second / "sessions").exists())
+        self.assertEqual(self.cmd("codex", "off")[0], 0)
+        self.assertFalse((first / "sessions").is_symlink())
 
     def test_usage_errors(self):
         self.assertEqual(self.cmd("size", "huge")[0], 2)

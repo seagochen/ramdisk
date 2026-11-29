@@ -12,11 +12,12 @@ import re
 import shlex
 import shutil
 import subprocess
+import tempfile
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
-AGENTS = ("claude", "codex")
+AGENTS = ("claude", "codex", "agy")
 
 
 class Fail(Exception):
@@ -216,11 +217,21 @@ def require_run_dir(ctx: Ctx) -> None:
         raise Fail(f"FAIL {ctx.run_dir} does not exist -- no user session tmpfs")
 
 
-def require_tmpfs(ctx: Ctx) -> None:
-    kind = fstype(ctx.run_dir)
+def _require_tmpfs_path(path: Path) -> None:
+    kind = fstype(path)
     if kind != "tmpfs":
-        raise Fail(f"FAIL {ctx.run_dir} is not a tmpfs (fstype={kind or 'missing'}); "
+        raise Fail(f"FAIL {path} is not a tmpfs (fstype={kind or 'missing'}); "
                    "refusing to call it a ramdisk")
+
+
+def require_tmpfs(ctx: Ctx, *targets: Path) -> None:
+    """Check the runtime directory and each managed path before creating anything."""
+    require_run_dir(ctx)
+    _require_tmpfs_path(ctx.run_dir)
+    for path in (ctx.root, *targets):
+        _require_tmpfs_path(path)
+        if path.is_symlink() or (path.exists() and not path.is_dir()):
+            raise Fail(f"FAIL {path} must be a real directory or be absent")
 
 
 # --- symlinked directories ---------------------------------------------------------------------
@@ -253,7 +264,7 @@ def link_one(ctx: Ctx, name: str, target: Path) -> None:
     ctx.n.new += 1
 
 
-def unlink_one(ctx: Ctx, name: str, target: Path) -> None:
+def unlink_one(ctx: Ctx, name: str, target: Path, *, keep_target: bool = False) -> None:
     """Undo link_one: our symlink becomes a real directory again, with the current ramdisk content."""
     rd, label = ctx.root / name, ctx.label(target)
     if not target.is_symlink():
@@ -266,11 +277,30 @@ def unlink_one(ctx: Ctx, name: str, target: Path) -> None:
         ctx.n.skip += 1
         return
     had_content = rd.is_dir() and not is_empty_dir(rd)
-    ctx.remove(target)
-    ctx.mkdir(target)
-    if had_content:
-        ctx.copy_tree(rd, target)
-    ctx.rmtree(rd)
+    if ctx.dry:
+        say(f"DRY  stage {label} on disk, then replace the symlink")
+    else:
+        # Stage on the destination filesystem so a failed copy leaves the live link intact.
+        try:
+            with tempfile.TemporaryDirectory(prefix=".ramdisk-restore-", dir=target.parent) as temporary:
+                staged = Path(temporary) / "data"
+                if had_content:
+                    ctx.copy_tree(rd, staged)
+                else:
+                    ctx.mkdir(staged)
+                if not target.is_symlink() or target.readlink() != rd:
+                    raise Fail(f"FAIL {label} changed while restoring")
+                try:
+                    target.unlink()
+                    staged.rename(target)
+                except (OSError, KeyboardInterrupt):
+                    if not target.exists() and not target.is_symlink():
+                        target.symlink_to(rd)
+                    raise
+        except OSError as error:
+            raise Fail(f"FAIL restoring {label}: {error}") from None
+    if not keep_target:
+        ctx.rmtree(rd)
     say(f"BACK {label} is a real directory again "
         f"({'ramdisk content copied back' if had_content else 'was empty'})")
     ctx.n.new += 1

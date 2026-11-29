@@ -11,8 +11,8 @@ import re
 import traceback
 from pathlib import Path
 
-from . import claude, codex, unit
-from .core import AGENTS, Ctx, Fail, Tally, fstype, is_empty_dir, require_run_dir, say
+from . import agy, claude, codex, unit
+from .core import AGENTS, Ctx, Fail, Tally, is_empty_dir, require_tmpfs, say
 
 DROPIN = Path("/etc/systemd/logind.conf.d/50-ramdisk.conf")
 LEGACY_DROPIN = DROPIN.with_name("50-ramdisk-ai.conf")  # earlier name
@@ -22,24 +22,40 @@ def _dropins() -> list[Path]:
     return [d for d in (DROPIN, LEGACY_DROPIN) if d.is_file()]
 
 
-def codex_home_for_login(ctx: Ctx) -> Path:
-    """The CODEX_HOME recorded when codex was switched on (falls back to the default)."""
+def codex_home(ctx: Ctx, *, from_environment: bool = False) -> Path:
+    default = ctx.home / ".codex"
     try:
         saved = ctx.marker("codex").read_text().splitlines()
-    except OSError:
+    except FileNotFoundError:
         saved = []
-    return Path(saved[0]) if saved and saved[0] else codex.default_home()
+    registered = Path(saved[0]) if saved and saved[0] else None
+    if registered is None and ctx.enabled("standalone"):
+        registered = default
+    requested = os.environ.get("CODEX_HOME") if from_environment else None
+    if requested:
+        home = Path(requested).resolve()
+        if registered is not None and home != registered.resolve():
+            raise Fail(f"FAIL Codex ramdisk is registered for {registered}; "
+                       "unset CODEX_HOME and run ramdisk codex off before switching")
+        return home
+    return registered or default
 
 
-def run_agent(ctx: Ctx, agent: str, command: str) -> None:
-    """One agent command with its own counters, as if it had been run on its own."""
-    say()
-    say(f"---- {agent}: {command} ----")
+def migrate_standalone(ctx: Ctx) -> None:
+    if not ctx.enabled("standalone"):
+        return
+    for agent in AGENTS:
+        if not ctx.enabled(agent):
+            ctx.mark_enabled(agent, f"{ctx.home / '.codex'}\n" if agent == "codex" else "")
+    ctx.mark_disabled("standalone")
+
+
+def run_agent(ctx: Ctx, agent: str, command: str, *, from_environment: bool = False) -> None:
     ctx.n = Tally()
-    if agent == "claude":
-        getattr(claude, command)(ctx)
+    if agent == "codex":
+        getattr(codex, command)(ctx, codex_home(ctx, from_environment=from_environment))
     else:
-        getattr(codex, command)(ctx, codex_home_for_login(ctx))
+        getattr({"claude": claude, "agy": agy}[agent], command)(ctx)
 
 
 def _disk_usage(path: Path) -> int:
@@ -63,9 +79,10 @@ def _human(n: float) -> str:
 
 
 def status(ctx: Ctx) -> None:
-    kind = fstype(ctx.run_dir)
-    if kind != "tmpfs":
-        say(f"FAIL {ctx.run_dir} is not a tmpfs (fstype={kind or 'missing'})")
+    try:
+        require_tmpfs(ctx)
+    except Fail as failure:
+        say(str(failure))
         ctx.n.fail += 1
     else:
         st = os.statvfs(ctx.run_dir)
@@ -85,39 +102,44 @@ def status(ctx: Ctx) -> None:
         say("INFO size: logind default (RuntimeDirectorySize=10%)")
     if LEGACY_DROPIN.is_file():
         say(f"WARN old drop-in name -- rerun `ramdisk size <S>` (it replaces {LEGACY_DROPIN.name})")
-    if ctx.root.is_dir():
+    if ctx.root.is_dir() and not ctx.n.fail:
         say(f"OK   ramdisk root {ctx.root} exists ({_human(_disk_usage(ctx.root))})")
-    else:
+    elif not ctx.root.exists() and not ctx.root.is_symlink():
         say(f"INFO ramdisk root {ctx.root} does not exist yet")
-    if any(ctx.enabled(a) for a in AGENTS):
+    legacy = ctx.enabled("standalone")
+    if legacy or any(ctx.enabled(a) for a in AGENTS):
         unit.check(ctx)
     elif unit.is_installed():
         say(f"INFO login unit installed (no agent is on, so it only recreates {ctx.root})")
     else:
         say("INFO login unit not installed (fine: no agent is on)")
     for a in AGENTS:
-        say(f"ON   {a}  (details: ramdisk {a} check)" if ctx.enabled(a) else f"OFF  {a}")
+        say(f"ON   {a}  (details: ramdisk {a} check)" if legacy or ctx.enabled(a) else f"OFF  {a}")
     if ctx.n.fail:
         raise Fail()
 
 
 def on(ctx: Ctx) -> None:
-    require_run_dir(ctx)
+    require_tmpfs(ctx)
     ctx.mkdir(ctx.root, private=True)
     say(f"OK   ramdisk root: {ctx.root}")
     unit.install(ctx)
-    say("next: ramdisk claude on   and/or   ramdisk codex on")
+    say("next: ramdisk claude on / codex on / agy on")
 
 
 def login(ctx: Ctx) -> None:
     """What the login unit runs. One agent's problem never stops the others; the unit's exit
     status still reports it."""
+    require_tmpfs(ctx)
     ctx.mkdir(ctx.root, private=True)
+    legacy = ctx.enabled("standalone")
+    migrate_standalone(ctx)
     failed = False
     for a in AGENTS:
-        if not ctx.enabled(a):
+        if not (legacy or ctx.enabled(a)):
             continue
         try:
+            say(f"---- {a}: on ----")
             run_agent(ctx, a, "on")
         except Fail as failure:
             if str(failure):
@@ -132,8 +154,10 @@ def login(ctx: Ctx) -> None:
 
 
 def off(ctx: Ctx) -> None:
+    legacy = ctx.enabled("standalone")
+    migrate_standalone(ctx)
     for a in AGENTS:
-        if ctx.enabled(a):
+        if legacy or ctx.enabled(a):
             run_agent(ctx, a, "off")
     say()
     unit.uninstall(ctx)
