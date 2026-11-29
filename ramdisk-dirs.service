@@ -1,0 +1,14 @@
+[Unit]
+Description=Point AI-agent scratch paths at the per-user tmpfs and (re)create them
+Documentation=file:///home/orlando/projects/scripts/ramdisk/setup_ramdisk_for_ai.sh
+# No ordering against the tmpfs is needed: systemd creates /run/user/%U before it starts any
+# user unit. Login is also the only safe moment for the first run -- the script swaps
+# ~/.claude/shell-snapshots and ~/.claude/ide, which a running agent session holds.
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=%h/projects/scripts/ramdisk/setup_ramdisk_for_ai.sh
+
+[Install]
+WantedBy=default.target
