@@ -15,7 +15,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from ramdisk import cli, codex, core, unit  # noqa: E402
+from ramdisk import cli, codex, core, system, unit  # noqa: E402
 
 # systemctl stand-in: records calls; `cat` succeeds when the unit file is installed,
 # `is-enabled` after `reenable`, `is-failed` never.
@@ -420,6 +420,43 @@ class SystemTest(Sandbox):
         self.assertFalse((second / "sessions").exists())
         self.assertEqual(self.cmd("codex", "off")[0], 0)
         self.assertFalse((first / "sessions").is_symlink())
+
+    def fake_sudo(self):
+        """sudo stand-in: records its arguments, runs nothing, succeeds."""
+        calls = self.t / "sudo.log"
+        stub = self.bin / "sudo"
+        stub.write_text('#!/bin/sh\nprintf "%s\\n" "$*" >> "$FAKE_SUDO_LOG"\n')
+        stub.chmod(0o755)
+        os.environ["FAKE_SUDO_LOG"] = str(calls)
+        return calls
+
+    def test_size_rejects_unlimited_or_out_of_range_values(self):
+        calls = self.fake_sudo()
+        for size in ("0G", "0%", "000M", "0K", "101%", "1000%", "huge", "4T", "1.5G", ""):
+            with self.subTest(size=size):
+                code, out = self.cmd("--dry-run", "size", size)
+                self.assertEqual(code, 2, out)
+                self.assertIn("usage: ramdisk size", out)
+                self.assertNotIn("DRY  sudo", out)
+                code, out = self.cmd("size", size)
+                self.assertEqual(code, 2, out)
+        self.assertFalse(calls.exists())
+
+    def test_size_accepts_positive_values(self):
+        for size in ("1%", "15%", "100%", "4G", "4096M", "1K"):
+            with self.subTest(size=size):
+                code, out = self.cmd("--dry-run", "size", size)
+                self.assertEqual(code, 0, out)
+                self.assertIn(f"DRY  sudo tee {system.DROPIN}", out)
+                self.assertIn(f"remount,size={size}", out)
+
+    def test_size_default_does_not_claim_the_removed_drop_in(self):
+        calls = self.fake_sudo()
+        code, out = self.cmd("size", "default")
+        self.assertEqual(code, 0, out)
+        self.assertNotIn("persistent via", out)
+        self.assertIn("NEW  size 10% (live now; drop-in removed", out)
+        self.assertIn(f"mount -o remount,size=10% {self.run_dir}", calls.read_text())
 
     def test_usage_errors(self):
         self.assertEqual(self.cmd("size", "huge")[0], 2)
