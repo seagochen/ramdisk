@@ -14,8 +14,8 @@ from __future__ import annotations
 from pathlib import Path
 
 from . import unit
-from .core import (Ctx, Fail, check_one, link_one, report_leftovers, require_not_running,
-                   require_tmpfs, say, unlink_one)
+from .core import (Ctx, Fail, check_one, leftover_dirs, link_one, report_leftovers,
+                   require_not_running, require_tmpfs, say, unlink_one)
 
 AGENT = "claude"
 
@@ -46,11 +46,14 @@ MAP = (
     ("claude-mcp-logs", ".cache/claude-cli-nodejs"),
     ("vscode-logs", ".vscode-server/data/logs"),
 )
-LEFTOVER_DIRS = (".claude", ".vscode-server/data")
 
 
 def _entries(ctx: Ctx) -> list[tuple[str, Path]]:
     return [(name, ctx.home / rel) for name, rel in MAP]
+
+
+def _report_leftovers(ctx: Ctx) -> None:
+    report_leftovers(*leftover_dirs(target for _, target in _entries(ctx)))
 
 
 def _guard(ctx: Ctx) -> None:
@@ -69,7 +72,7 @@ def on(ctx: Ctx) -> None:
     say()
     say(f"already linked: {n.ok}   new links: {n.new}   moved aside: {n.moved}   skipped: {n.skip}")
     if n.moved and not ctx.dry:
-        report_leftovers(*(ctx.home / d for d in LEFTOVER_DIRS))
+        _report_leftovers(ctx)
 
 
 def off(ctx: Ctx) -> None:
@@ -92,7 +95,7 @@ def check(ctx: Ctx) -> None:
     for name, target in _entries(ctx):
         check_one(ctx, name, target)
     unit.check(ctx)
-    report_leftovers(*(ctx.home / d for d in LEFTOVER_DIRS))
+    _report_leftovers(ctx)
     say()
     if ctx.n.fail:
         raise Fail(f"RESULT: FAIL ({ctx.n.fail} problem(s))")
