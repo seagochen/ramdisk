@@ -140,6 +140,20 @@ class ClaudeTest(Sandbox):
         self.assertFalse((self.root / "claude-projects").exists())
         self.assertFalse((self.state / "claude.enabled").exists())
 
+    def test_check_reports_leftover_outside_dot_claude(self):
+        self.assertEqual(self.cmd("claude", "on")[0], 0)
+        cache = self.home / ".cache"
+        (cache / "claude-cli-nodejs.disk-20260101-000000").mkdir()
+        code, out = self.cmd("claude", "check")
+        self.assertEqual(code, 0, out)
+        self.assertIn("INFO 1 renamed-aside '*.disk-*' item(s)", out)
+
+    def test_on_reports_leftover_outside_dot_claude(self):
+        (self.home / ".cache/claude-cli-nodejs").mkdir(parents=True)
+        code, out = self.cmd("claude", "on")
+        self.assertEqual(code, 0, out)
+        self.assertIn("INFO 1 renamed-aside '*.disk-*' item(s)", out)
+
     def test_check_reports_clobbered_symlink(self):
         self.assertEqual(self.cmd("claude", "on")[0], 0)
         cache = self.home / ".claude/cache"
@@ -395,6 +409,20 @@ class SystemTest(Sandbox):
         self.assertEqual(self.cmd("agy", "off")[0], 0)
         self.assertEqual((link / "note").read_text(), "kept")
         self.assertFalse((self.state / "agy.enabled").exists())
+
+    def test_agy_on_and_check_report_leftovers(self):
+        brain = self.home / ".gemini/antigravity/brain"
+        brain.mkdir(parents=True)
+        code, out = self.cmd("agy", "on")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(len(list(brain.parent.glob("brain.disk-*"))), 1)
+        self.assertIn("INFO 1 renamed-aside '*.disk-*' item(s)", out)
+        code, out = self.cmd("agy", "check")
+        self.assertEqual(code, 0, out)
+        self.assertIn("INFO 1 renamed-aside '*.disk-*' item(s)", out)
+        (self.home / ".cache/antigravity.disk-20260101-000000").mkdir()
+        code, out = self.cmd("agy", "check")
+        self.assertIn("INFO 2 renamed-aside '*.disk-*' item(s)", out)
 
     def test_legacy_setup_marker_migrates_without_reenabling_disabled_agent(self):
         (self.home / ".codex").mkdir()

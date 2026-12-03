@@ -327,6 +327,11 @@ def check_one(ctx: Ctx, name: str, target: Path) -> None:
     ctx.n.fail += 1
 
 
+def leftover_dirs(targets) -> list[Path]:
+    """Where link_one renames data aside: each target's parent directory, without duplicates."""
+    return list(dict.fromkeys(target.parent for target in targets))
+
+
 def report_leftovers(*dirs: Path) -> None:
     """Count leftovers of the rename-aside policy (hidden ones such as .tmp.disk-* included)."""
     n = 0

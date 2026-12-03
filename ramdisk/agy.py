@@ -2,8 +2,8 @@
 from __future__ import annotations
 
 from . import unit
-from .core import (Ctx, Fail, check_one, link_one, require_not_running, require_tmpfs,
-                   say, unlink_one)
+from .core import (Ctx, Fail, check_one, leftover_dirs, link_one, report_leftovers,
+                   require_not_running, require_tmpfs, say, unlink_one)
 
 AGENT = "agy"
 MAP = (
@@ -27,6 +27,10 @@ MAP = (
 )
 
 
+def _report_leftovers(ctx: Ctx) -> None:
+    report_leftovers(*leftover_dirs(ctx.home / rel for _, rel in MAP))
+
+
 def on(ctx: Ctx) -> None:
     require_tmpfs(ctx, *(ctx.root / name for name, _ in MAP))
     for process in ("agy", "antigravity"):
@@ -35,6 +39,8 @@ def on(ctx: Ctx) -> None:
     for name, rel in MAP:
         link_one(ctx, name, ctx.home / rel)
     ctx.mark_enabled(AGENT)
+    if ctx.n.moved and not ctx.dry:
+        _report_leftovers(ctx)
 
 
 def check(ctx: Ctx) -> None:
@@ -42,6 +48,7 @@ def check(ctx: Ctx) -> None:
     for name, rel in MAP:
         check_one(ctx, name, ctx.home / rel)
     unit.check(ctx)
+    _report_leftovers(ctx)
     if ctx.n.fail:
         raise Fail(f"RESULT: FAIL ({ctx.n.fail} problem(s))")
     say("RESULT: OK -- all expected Antigravity directories are redirected onto ramdisk")
