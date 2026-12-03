@@ -17,6 +17,7 @@ daemon, which keeps the databases open.
 """
 from __future__ import annotations
 
+import fnmatch
 import json
 import os
 import shutil
@@ -182,6 +183,67 @@ def _config_check(cx: Codex) -> None:
             cx.ctx.n.fail += 1
 
 
+def _move_into(src: Path, dst: Path) -> None:
+    """Merge src's content into dst by renaming (same filesystem: no copy, no ENOSPC)."""
+    if not dst.exists() and not dst.is_symlink():
+        src.rename(dst)
+        return
+    for entry in sorted(src.iterdir()):
+        target = dst / entry.name
+        if all(p.is_dir() and not p.is_symlink() for p in (entry, target)):
+            _move_into(entry, target)
+        else:
+            os.replace(entry, target)
+
+
+def _restore_data(cx: Codex) -> None:
+    """Copy the ramdisk databases and logs back into CODEX_HOME.
+
+    Everything is first copied into a staging directory on CODEX_HOME's filesystem; only after
+    every copy has succeeded are the previous on-disk databases (every *.sqlite* plus any name
+    about to be replaced) renamed aside to sqlite.disk-<stamp> and the staged files renamed in.
+    """
+    ctx = cx.ctx
+    has_db = cx.sqlite_rd.is_dir() and any(cx.sqlite_rd.iterdir())
+    log_dbs = sorted(cx.log_rd.glob("*.sqlite*")) if cx.log_rd.is_dir() else []
+    has_log = cx.log_rd.is_dir() and any(cx.log_rd.iterdir())
+    if not (has_db or has_log):
+        return
+    aside = cx.home / f"sqlite.disk-{ctx.stamp}"
+    if ctx.dry:
+        say(f"DRY  stage the ramdisk databases and logs in {ctx.label(cx.home)}, move the "
+            f"previous on-disk databases to {ctx.label(aside)}, then move the staged files in")
+        return
+    with tempfile.TemporaryDirectory(prefix=".ramdisk-restore-", dir=cx.home) as temporary:
+        staged_db, staged_log = Path(temporary) / "sqlite", Path(temporary) / "log"
+        ctx.mkdir(staged_db)
+        if has_db:
+            ctx.copy_tree(cx.sqlite_rd, staged_db)
+        # Versions that put SQLite logs under log_dir must restore those to the default
+        # sqlite_home, alongside the state databases, including WAL/SHM files.
+        for f in log_dbs:
+            ctx.copy_file(f, staged_db / f.name)
+        if has_log:
+            ctx.copy_tree(cx.log_rd, staged_log)
+        # Every copy succeeded: from here on only renames within CODEX_HOME's filesystem.
+        restored = sorted(staged_db.iterdir())
+        if restored:
+            names = {f.name for f in restored}
+            previous = [f for f in sorted(cx.home.iterdir())
+                        if f.name in names or fnmatch.fnmatch(f.name, "*.sqlite*")]
+            if previous:
+                ctx.mkdir(aside)
+                for f in previous:
+                    ctx.rename(f, aside / f.name)
+            for f in restored:
+                ctx.rename(f, cx.home / f.name)
+            note = f"previous on-disk ones -> {ctx.label(aside)}" if previous else "none on disk"
+            say(f"BACK ramdisk databases copied back ({note})")
+        if has_log:
+            _move_into(staged_log, cx.home / "log")
+            say(f"BACK ramdisk logs copied back to {ctx.label(cx.home / 'log')}")
+
+
 def _config_off(cx: Codex) -> None:
     ctx = cx.ctx
     if not has_block(cx.config):
@@ -189,20 +251,11 @@ def _config_off(cx: Codex) -> None:
         ctx.n.ok += 1
         return
     # Keep the redirect active until every copy has succeeded.
-    if cx.sqlite_rd.is_dir() and any(cx.sqlite_rd.glob("*.sqlite*")):
-        aside = cx.home / f"sqlite.disk-{ctx.stamp}"
-        ctx.mkdir(aside)
-        for f in sorted(cx.home.glob("*.sqlite*")):
-            ctx.rename(f, aside / f.name)
-        ctx.copy_tree(cx.sqlite_rd, cx.home)
-        say(f"BACK ramdisk databases copied back (previous on-disk ones -> {ctx.label(aside)})")
-    if cx.log_rd.is_dir() and any(cx.log_rd.iterdir()):
-        ctx.mkdir(cx.home / "log")
-        ctx.copy_tree(cx.log_rd, cx.home / "log")
-        # Versions that put SQLite logs under log_dir must restore those to the default
-        # sqlite_home, alongside the state databases, including WAL/SHM files.
-        for f in sorted(cx.log_rd.glob("*.sqlite*")):
-            ctx.copy_file(f, cx.home / f.name)
+    try:
+        _restore_data(cx)
+    except OSError as error:
+        raise Fail(f"FAIL restoring Codex databases and logs to {ctx.label(cx.home)}: "
+                   f"{error}") from None
     config(cx, "off")
     ctx.rmtree(cx.sqlite_rd)
     ctx.rmtree(cx.log_rd)

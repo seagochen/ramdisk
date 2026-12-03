@@ -290,6 +290,57 @@ class CodexTest(Sandbox):
         self.assertFalse((self.codex / "sessions").is_symlink())
         self.assertFalse((self.state / "codex.enabled").exists())
 
+    def test_off_keeps_disk_log_database_when_only_log_dir_has_one(self):
+        (self.codex / "logs_1.sqlite").write_text("disk-log-db")
+        (self.codex / "logs_1.sqlite-wal").write_text("disk-log-wal")
+        self.assertEqual(self.cmd("codex", "on")[0], 0)
+        (self.root / "codex-log/logs_1.sqlite").write_text("ram-log-db")
+        code, out = self.cmd("codex", "off")
+        self.assertEqual(code, 0, out)
+        self.assertEqual((self.codex / "logs_1.sqlite").read_text(), "ram-log-db")
+        self.assertFalse((self.codex / "logs_1.sqlite-wal").exists())
+        aside = next(self.codex.glob("sqlite.disk-*"))
+        self.assertEqual((aside / "logs_1.sqlite").read_text(), "disk-log-db")
+        self.assertEqual((aside / "logs_1.sqlite-wal").read_text(), "disk-log-wal")
+        self.assertEqual((aside / "state_5.sqlite").read_text(), "disk-db")
+        self.assertEqual((self.codex / "log/logs_1.sqlite").read_text(), "ram-log-db")
+        self.assertEqual(list(self.codex.glob(".ramdisk-restore-*")), [])
+
+    def test_off_can_retry_after_database_copy_failure(self):
+        self.assertEqual(self.cmd("codex", "on")[0], 0)
+        (self.root / "codex-sqlite/state_5.sqlite").write_text("ram-db")
+        (self.root / "codex-log/logs_1.sqlite").write_text("ram-log-db")
+        (self.root / "codex-log/codex-tui.log").write_text("log")
+        before = self.tree()
+        failure = OSError(errno.ENOSPC, "disk full")
+        for method in ("copy_tree", "copy_file"):
+            with self.subTest(method=method):
+                with mock.patch.object(core.Ctx, method, side_effect=failure):
+                    code, out = self.cmd("codex", "off")
+                self.assertEqual(code, 1, out)
+                self.assertIn("\nFAIL restoring Codex databases", out)
+                self.assertNotIn("Traceback", out)
+                self.assertEqual(self.tree(), before)
+                self.assertTrue(codex.has_block(self.codex / "config.toml"))
+                self.assertEqual((self.codex / "state_5.sqlite").read_text(), "disk-db")
+        code, out = self.cmd("codex", "off")
+        self.assertEqual(code, 0, out)
+        self.assertFalse(codex.has_block(self.codex / "config.toml"))
+        self.assertEqual((self.codex / "state_5.sqlite").read_text(), "ram-db")
+        self.assertEqual((self.codex / "logs_1.sqlite").read_text(), "ram-log-db")
+        self.assertEqual((self.codex / "log/codex-tui.log").read_text(), "log")
+        aside = next(self.codex.glob("sqlite.disk-*"))
+        self.assertEqual((aside / "state_5.sqlite").read_text(), "disk-db")
+
+    def test_off_dry_run_changes_nothing(self):
+        self.assertEqual(self.cmd("codex", "on")[0], 0)
+        (self.root / "codex-log/logs_1.sqlite").write_text("ram-log-db")
+        before = self.tree()
+        code, out = self.cmd("--dry-run", "codex", "off")
+        self.assertEqual(code, 0, out)
+        self.assertIn("DRY  stage the ramdisk databases", out)
+        self.assertEqual(self.tree(), before)
+
     def test_conflicting_user_setting_refuses_before_changing_anything(self):
         (self.codex / "config.toml").write_text('log_dir = "/var/log/codex"\n')
         before = self.tree()
