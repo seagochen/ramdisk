@@ -173,23 +173,37 @@ def off(ctx: Ctx) -> None:
         say("INFO size drop-in kept; 'ramdisk size default' removes it")
 
 
+def _size_value(size: str | None) -> str | None:
+    """A valid tmpfs size limit, or None. tmpfs reads size=0 as "no limit", so 0 is refused."""
+    match = re.fullmatch(r"(\d+)(%|[KMG])", size or "")
+    if not match:
+        return None
+    number, suffix = int(match[1]), match[2]
+    if number == 0 or (suffix == "%" and number > 100):
+        return None
+    return size
+
+
 def set_size(ctx: Ctx, size: str | None) -> None:
     if size == "default":
         for d in _dropins():
             ctx.run("sudo", "rm", "-f", d)
         value = "10%"
-    elif size and re.fullmatch(r"\d+%|\d+[KMG]", size):
-        value = size
+        persistence = "drop-in removed; logind default from the next login"
+    elif value := _size_value(size):
         ctx.run("sudo", "mkdir", "-p", DROPIN.parent)
         text = f"# written by `ramdisk size`\n[Login]\nRuntimeDirectorySize={value}\n"
         ctx.run("sudo", "tee", DROPIN, input=text)
         if LEGACY_DROPIN.is_file():
             ctx.run("sudo", "rm", "-f", LEGACY_DROPIN)
+        persistence = f"persistent via {DROPIN}"
     else:
-        raise Fail("usage: ramdisk size <10%|4G|4096M|default>", code=2)
+        raise Fail("usage: ramdisk size <10%|4G|4096M|default>\n"
+                   "       (a percentage from 1% to 100%, or a positive size in K, M or G)",
+                   code=2)
     # logind reads the drop-in at the next login; remount so the change is live now as well.
     # Shrinking below what is in use fails, which leaves the old size in place -- harmless.
     if ctx.run("sudo", "mount", "-o", f"remount,size={value}", ctx.run_dir, check=False):
-        say(f"NEW  size {value} (live now; persistent via {DROPIN})")
+        say(f"NEW  size {value} (live now; {persistence})")
     else:
         say(f"WARN remount failed (more data in use than {value}?) -- applies from the next login")
